@@ -1117,7 +1117,7 @@ def prepare_rtems_cross(epics_arch, version):
     print("Cross compiler RTEMS{0} @ {1}".format(version, epics_arch))
 
     if ci["os"] == "linux":
-        download_rtems(version, rtems_bsp)
+        download_rtems(version, rtems_bsp, epics_arch)
 
     edit_make_file(
         "a",
@@ -1138,29 +1138,52 @@ def prepare_rtems_cross(epics_arch, version):
         ["re2c", "g++-mingw-w64-i686", "g++-mingw-w64-x86-64", "qemu-system-x86"]
     )
 
-def download_rtems(version, rtems_bsp):
+def download_rtems(version, rtems_bsp, epics_arch):
     if glob("/opt/rtems/" + version + "/bin/*-gcc"):
         print("Using installed RTEMS {0} cross compiler in /opt/rtems/{0}".format(version))
     else:
-        rsb_release = os.environ.get("RSB_BUILD", "20210306")
-        rsb_repourl = os.environ.get("RSB_REPOURL", "https://github.com/mdavidsaver/rsb")
+        if int(version.split(".")[0]) >= 6:
+            rtems_target_cpu = None
+            config_rtems = "CONFIG.Common." + epics_arch
+            while config_rtems and not rtems_target_cpu:
+                with open(os.path.join(places["EPICS_BASE"], "configure", "os", config_rtems)) as myfile:
+                    config_rtems = None
+                    for line in myfile:
+                        if re.match(r"^RTEMS_TARGET_CPU\s*=", line):
+                            rtems_target_cpu = line.split("=", 1)[1].strip()
+                        elif re.match(r"^include \$\(CONFIG\)/os/CONFIG\.Common\.RTEMS-", line):
+                            config_rtems = line.split("/")[-1].strip()
+            rsb_release = os.environ.get("RSB_BUILD", "{0}-{1}".format(rtems_target_cpu, rtems_bsp))
+            rsb_repourl = os.environ.get("RSB_REPOURL", "https://github.com/thelunatic/rtems-builder")
+        else:
+            rsb_release = os.environ.get("RSB_BUILD", "20210306")
+            rsb_repourl = os.environ.get("RSB_REPOURL", "https://github.com/mdavidsaver/rsb")
         tar_name = "{0}-rtems{1}.tar.xz".format(rtems_bsp, version)
         print("Downloading RTEMS {0} cross compiler: {1}".format(version, tar_name))
         sys.stdout.flush()
-        sp.check_call(
-            [
-                "curl",
-                "-fsSL",
-                "--retry",
-                "3",
-                "-o",
-                tar_name,
-                "{0}/releases/download/{1}%2F{2}/{3}".format(
-                    rsb_repourl, version, rsb_release, tar_name
-                ),
-            ],
-            cwd=toolsdir,
-        )
+        try:
+            sp.check_call(
+                [
+                    "curl",
+                    "-fsSL",
+                    "--retry",
+                    "3",
+                    "-o",
+                    tar_name,
+                    "{0}/releases/download/{1}%2F{2}/{3}".format(
+                        rsb_repourl, version, rsb_release, tar_name
+                    ),
+                ],
+                cwd=toolsdir,
+            )
+        except sp.CalledProcessError:
+            if int(version.split(".")[0]) >= 6:
+                print("{0}RTEMS target {1}@{2} is not available in rtems-builder: "
+                      "no {3} in release {2}/{4} of {5}{6}".format(
+                          ANSI_RED, epics_arch, version, tar_name,
+                          rsb_release, rsb_repourl, ANSI_RESET))
+                sys.stdout.flush()
+            raise
         sudo_prefix = []
         if ci["service"] == "github-actions":
             sudo_prefix = ["sudo"]
